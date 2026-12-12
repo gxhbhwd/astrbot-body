@@ -81,8 +81,19 @@ log "启动 AstrBot（面板 6185，反向 WS 6199）…"
 (cd /data/astrbot && exec /opt/astrbot-venv/bin/astrbot run) &
 pids+=($!)
 
+# OneBot 反向 WS：用官方插件声明的环境变量配置（与
+# --onebot-ws-reverse-url/-token 对应），宿主会自动新建/选中
+# ws-reverse 连接并启用它，指向同容器 AstrBot 的 6199。
+# 口令与 AstrBot 侧共用上面持久化的 ONEBOT_TOKEN。
+export ONEBOT_WS_REVERSE_URL="ws://127.0.0.1:6199/ws"
+export ONEBOT_WS_REVERSE_TOKEN="$ONEBOT_TOKEN"
+
 log "启动 LLBot（纯协议直连，扫码二维码会出现在下面的日志里）…"
-(cd /app/llbot && exec /bin/sh /usr/local/bin/llbot-entrypoint.sh) &
+# 显式安装并启用 NTQQ 协议 + OneBot 11 两个插件；
+# 只启动本体不会自动装插件，QQ 登录和 OneBot 连接都不会发生。
+(cd /app/llbot && exec /bin/sh /usr/local/bin/llbot-entrypoint.sh \
+    --plugin @luckylillia-dev/plugin-nt-protocol \
+    --plugin @luckylillia-dev/plugin-onebot11) &
 pids+=($!)
 
 # 任一退出就收尾：记录退出码，杀掉另一个，容器随之退出
