@@ -57,8 +57,18 @@ def seed_astrbot():
     dash.update(enable=True, host="0.0.0.0", port=6185)
     password = os.environ.get("ASTRBOT_DASHBOARD_PASSWORD", "")
     if password:
-        dash["username"] = dash.get("username") or "astrbot"
+        # 环境变量是面板密码的唯一来源：强制用户名并写旧版 MD5 哈希，
+        # 同时清掉 AstrBot 新版 PBKDF2 存储字段。否则首次启动随机生成的
+        # pbkdf2_password 仍会优先参与校验，环境变量里设的新密码登不上；
+        # 清掉后 AstrBot 走 MD5 兼容校验，登录后再自行升级存储。
+        dash["username"] = "astrbot"
         dash["password"] = hashlib.md5(password.encode()).hexdigest()
+        for field in (
+            "pbkdf2_password",
+            "password_storage_upgraded",
+            "password_change_required",
+        ):
+            dash.pop(field, None)
     save(path, cfg)
 
 
