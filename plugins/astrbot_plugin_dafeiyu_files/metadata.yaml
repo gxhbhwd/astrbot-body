@@ -1,0 +1,6 @@
+name: astrbot_plugin_dafeiyu_files
+display_name: 大肥鱼文件
+desc: 生成 txt/md/代码/csv/xlsx/docx/pdf 文件发 QQ，可上传 free-hosting 仓库并每 120 秒报平安
+version: v1.0.0
+author: gxhbhwd
+repo: https://github.com/gxhbhwd/astrbot-body
