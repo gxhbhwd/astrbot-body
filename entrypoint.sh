@@ -66,6 +66,17 @@ if [ ! -f /data/astrbot/data/cmd_config.json ]; then
 fi
 /opt/astrbot-venv/bin/python /usr/local/bin/seed_config.py || exit 1
 
+# ---------- 同步自带插件 ----------
+# 镜像里的插件代码覆盖到 /data（AstrBot 从 data/plugins 加载），
+# 只覆盖代码文件，不删插件自己的数据目录；清掉旧字节码防串版本。
+if [ -d /opt/astrbot-plugins ]; then
+    mkdir -p /data/astrbot/data/plugins
+    cp -a /opt/astrbot-plugins/. /data/astrbot/data/plugins/
+    find /data/astrbot/data/plugins/astrbot_plugin_dafeiyu_files \
+        -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+    log "自带插件已同步到 /data/astrbot/data/plugins/"
+fi
+
 # ---------- 拉起两个进程 ----------
 pids=()
 cleanup() {
@@ -93,10 +104,12 @@ export ONEBOT_WS_REVERSE_TOKEN="$ONEBOT_TOKEN"
 # 只删 plugins，保留同级的 plugin-data（auth_token 等）、
 # instances（配置/登录态）；标记文件保证只做这一次，
 # 之后每次重启直接用已装好的插件，不再重装。
-if [ ! -e /data/.llbot-plugins-reset-v1 ]; then
+# v2：换 Debian/glibc 底座后必须再清一次，让插件市场按 glibc
+# 重新选变体安装；musl 变体残留在 Debian 上照样报错。
+if [ ! -e /data/.llbot-plugins-reset-v2 ]; then
     log "一次性清理 LLBot 插件目录，启动时将重新安装插件…"
     rm -rf /data/llbot/plugins
-    touch /data/.llbot-plugins-reset-v1
+    touch /data/.llbot-plugins-reset-v2
 fi
 
 log "启动 LLBot（纯协议直连，扫码二维码会出现在下面的日志里）…"

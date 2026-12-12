@@ -2,7 +2,11 @@
 """首次启动时生成/补齐两边配置，之后每次启动只做幂等校正。
 
 - AstrBot: /data/astrbot/data/cmd_config.json 里确保有 aiocqhttp 平台
-  （反向 WS 0.0.0.0:6199 + token），面板监听 0.0.0.0:6185。
+  （反向 WS 0.0.0.0:6199 + token），面板监听 0.0.0.0:6185；
+  并预置魔搭（ModelScope）大脑：provider_sources 里 id=modelscope 的
+  OpenAI 兼容源（key 只写环境变量占位 $MODELSCOPE_API_KEY，真实 Token
+  由用户填进 Altare 环境变量，不进仓库/配置明文），provider 里主力与
+  代码两个 Qwen3 模型；默认模型仅在未设置时指向主力，不覆盖用户已选。
 - LLBot: 配置在数据目录的 instances/default/settings.json
   （旧版是 config_<QQ号>.json，两个位置都写，兼容迁移）。
   确保 ob11 开启且有一条 ws-reverse 连接指向
@@ -39,6 +43,92 @@ def save(path, data):
     os.replace(tmp, path)
 
 
+MODELSCOPE_MODELS = (
+    "Qwen/Qwen3-30B-A3B-Instruct-2507",  # 主力对话模型
+    "Qwen/Qwen3-Coder-30B-A3B-Instruct",  # 代码模型
+)
+
+
+def _ensure_list(cfg, key):
+    value = cfg.get(key)
+    if not isinstance(value, list):
+        value = []
+        cfg[key] = value
+    return value
+
+
+def _ensure_dict(parent, key):
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        value = {}
+        parent[key] = value
+    return value
+
+
+def seed_modelscope(cfg):
+    """幂等预置魔搭大脑，只校正我们负责的条目，不动用户其他配置。"""
+    sources = _ensure_list(cfg, "provider_sources")
+    source = next(
+        (s for s in sources if isinstance(s, dict) and s.get("id") == "modelscope"),
+        None,
+    )
+    if source is None:
+        source = {"id": "modelscope"}
+        sources.append(source)
+    source.update(
+        provider="openai",
+        type="openai_chat_completion",
+        provider_type="chat_completion",
+        api_base="https://api-inference.modelscope.cn/v1",
+        key=["$MODELSCOPE_API_KEY"],
+        enable=True,
+    )
+
+    providers = _ensure_list(cfg, "provider")
+    main_provider_id = None
+    for model in MODELSCOPE_MODELS:
+        desired_id = f"modelscope/{model}"
+        entry = next(
+            (
+                p
+                for p in providers
+                if isinstance(p, dict)
+                and (
+                    p.get("id") == desired_id
+                    or (
+                        p.get("provider_source_id") == "modelscope"
+                        and p.get("model") == model
+                    )
+                )
+            ),
+            None,
+        )
+        if entry is None:
+            entry = {"id": desired_id, "enable": True}
+            providers.append(entry)
+        entry.update(
+            provider_source_id="modelscope",
+            model=model,
+            modalities=["text", "tool_use"],
+        )
+        # 上下文窗口未知时填 0 让 AstrBot 自行识别；用户改过则保留。
+        entry.setdefault("max_context_tokens", 0)
+        if main_provider_id is None:
+            main_provider_id = entry.get("id") or desired_id
+
+    # 默认模型仅在未设置时指向主力，用户已选的模型不覆盖；
+    # 新字段 agent_runner 与旧字段 provider_settings 各自独立判断。
+    runner = _ensure_dict(cfg, "agent_runner")
+    runner.setdefault("runner_type", "local")
+    runner_cfg = _ensure_dict(runner, "config")
+    runner_model = _ensure_dict(runner_cfg, "model")
+    if not runner_model.get("provider_id"):
+        runner_model["provider_id"] = main_provider_id
+    provider_settings = _ensure_dict(cfg, "provider_settings")
+    if not provider_settings.get("default_provider_id"):
+        provider_settings["default_provider_id"] = main_provider_id
+
+
 def seed_astrbot():
     path = "/data/astrbot/data/cmd_config.json"
     cfg = load(path)
@@ -69,6 +159,7 @@ def seed_astrbot():
             "password_change_required",
         ):
             dash.pop(field, None)
+    seed_modelscope(cfg)
     save(path, cfg)
 
 
