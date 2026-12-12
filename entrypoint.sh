@@ -88,6 +88,17 @@ pids+=($!)
 export ONEBOT_WS_REVERSE_URL="ws://127.0.0.1:6199/ws"
 export ONEBOT_WS_REVERSE_TOKEN="$ONEBOT_TOKEN"
 
+# 一次性重装 LLBot 插件：删掉已装插件目录，让宿主启动时
+# 重新从市场安装（修原生模块完整性校验失败之类的问题）。
+# 只删 plugins，保留同级的 plugin-data（auth_token 等）、
+# instances（配置/登录态）；标记文件保证只做这一次，
+# 之后每次重启直接用已装好的插件，不再重装。
+if [ ! -e /data/.llbot-plugins-reset-v1 ]; then
+    log "一次性清理 LLBot 插件目录，启动时将重新安装插件…"
+    rm -rf /data/llbot/plugins
+    touch /data/.llbot-plugins-reset-v1
+fi
+
 log "启动 LLBot（纯协议直连，扫码二维码会出现在下面的日志里）…"
 # 显式安装并启用 NTQQ 协议 + OneBot 11 两个插件；
 # 只启动本体不会自动装插件，QQ 登录和 OneBot 连接都不会发生。
