@@ -1,14 +1,15 @@
 #!/bin/bash
-# 同时拉起 NapCat（QQ 登录器）和 AstrBot（大肥鱼本体）。
+# 同时拉起 LLBot（QQ 小号登录器，纯协议直连）和 AstrBot（大肥鱼本体）。
 # 任一退出 -> 杀掉另一个 -> 容器退出，让 Altare 看到故障并可重启。
 set -u
 
 log() { echo "[astrbot-body] $*"; }
 
 # ---------- 数据全部落 /data ----------
-mkdir -p /data/astrbot/data /data/napcat/config /data/qq
+mkdir -p /data/astrbot/data /data/llbot
 
-# 把 NapCat 期望的路径软链到 /data，重启/换镜像不丢登录态和配置
+# 把 LLBot 期望的数据路径软链到 /data，重启/换镜像不丢
+# 登录态（qq-session-*.json + session-key.bin）、配置和插件数据
 link_data() {
     local target="$1" link="$2"
     mkdir -p "$(dirname "$link")"
@@ -16,14 +17,15 @@ link_data() {
         [ "$(readlink "$link")" = "$target" ] && return
         rm -f "$link"
     elif [ -e "$link" ]; then
+        # 镜像里预置的空 data 目录：先把已有内容搬过去再软链
+        cp -a "$link"/. "$target"/ 2>/dev/null || true
         rm -rf "$link"
     fi
     ln -s "$target" "$link"
 }
-link_data /data/napcat/config /app/napcat/config
-link_data /data/qq /app/.config/QQ
+link_data /data/llbot /app/llbot/data
 
-# ---------- token：环境变量优先，否则生成并持久化 ----------
+# ---------- OneBot 内部口令：环境变量优先，否则生成并持久化 ----------
 persist_token() {
     local env_value="$1" file="$2"
     if [ -n "$env_value" ]; then
@@ -38,11 +40,23 @@ persist_token() {
     fi
 }
 ONEBOT_TOKEN="$(persist_token "${ONEBOT_TOKEN:-}" /data/.onebot_token)"
-WEBUI_TOKEN="$(persist_token "${WEBUI_TOKEN:-}" /data/.webui_token)"
-export ONEBOT_TOKEN WEBUI_TOKEN
-# 不用 MODE=astrbot：那是给双容器模板用的，地址指向容器名 astrbot；
-# 单容器里我们自己写配置，地址是 127.0.0.1。
-unset MODE || true
+export ONEBOT_TOKEN
+
+# ---------- LLBot 运行参数 ----------
+# 纯协议直连，不需要 QQ 客户端；WebUI 只绑容器内部 3080，不对外
+export NTQQ_MODE="${NTQQ_MODE:-direct}"
+export LLBOT_WEBUI_HOST="127.0.0.1"
+export LLBOT_WEBUI_PORT="3080"
+# ACCOUNT 是我们对外统一的名字，翻译成 LLBot 认的 NTQQ_ACCOUNT
+if [ -n "${ACCOUNT:-}" ] && [ -z "${NTQQ_ACCOUNT:-}" ]; then
+    export NTQQ_ACCOUNT="$ACCOUNT"
+fi
+# AUTH_TOKEN（签名授权）只从 Altare 环境变量注入，不写进仓库；
+# seed_config.py 会把它同步到插件的 auth_token.txt 作为双保险
+if [ -z "${AUTH_TOKEN:-}" ]; then
+    log "警告：未设置 AUTH_TOKEN，LLBot 纯协议登录会被签名服务拒绝。"
+    log "请先在 auth.luckylillia.com 微信注册审核拿到 Token，填到 Altare 环境变量 AUTH_TOKEN 后重启。"
+fi
 
 # ---------- AstrBot 首次初始化 ----------
 cd /data/astrbot || exit 1
@@ -67,8 +81,8 @@ log "启动 AstrBot（面板 6185，反向 WS 6199）…"
 (cd /data/astrbot && exec /opt/astrbot-venv/bin/astrbot run) &
 pids+=($!)
 
-log "启动 NapCat（扫码二维码会出现在下面的日志里）…"
-(cd /app && exec bash /usr/local/bin/napcat-entrypoint.sh) &
+log "启动 LLBot（纯协议直连，扫码二维码会出现在下面的日志里）…"
+(cd /app/llbot && exec /bin/sh /usr/local/bin/llbot-entrypoint.sh) &
 pids+=($!)
 
 # 任一退出就收尾：记录退出码，杀掉另一个，容器随之退出

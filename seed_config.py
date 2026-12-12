@@ -3,19 +3,24 @@
 
 - AstrBot: /data/astrbot/data/cmd_config.json 里确保有 aiocqhttp 平台
   （反向 WS 0.0.0.0:6199 + token），面板监听 0.0.0.0:6185。
-- NapCat: /data/napcat/config/onebot11.json 公共模板里确保有
-  WebSocket 客户端指向 ws://127.0.0.1:6199/ws（同 token）。
-  NapCat 按账号找 onebot11_<QQ号>.json，找不到时回退到这个模板。
-  若环境变量 ACCOUNT 已填，同时写一份账号专属文件。
-已有配置不覆盖其他字段，只校正我们负责的这一项。
+- LLBot: 配置在数据目录的 instances/default/settings.json
+  （旧版是 config_<QQ号>.json，两个位置都写，兼容迁移）。
+  确保 ob11 开启且有一条 ws-reverse 连接指向
+  ws://127.0.0.1:6199/ws（同 token），WebUI 只绑 127.0.0.1:3080。
+- AUTH_TOKEN: 若环境变量已填，同步写入 NTQQ 协议插件的
+  auth_token.txt（实例目录与共享 plugin-data 两个位置），
+  与环境变量注入双保险；不打印、不写进仓库。
+已有配置不覆盖其他字段，只校正我们负责的这几项。
 """
 import hashlib
 import json
 import os
 import sys
 
-TOKEN = os.environ["ONEBOT_TOKEN"]
-ACCOUNT = os.environ.get("ACCOUNT", "").strip()
+TOKEN = os.environ.get("ONEBOT_TOKEN", "")
+ACCOUNT = (os.environ.get("ACCOUNT") or os.environ.get("NTQQ_ACCOUNT") or "").strip()
+AUTH_TOKEN = os.environ.get("AUTH_TOKEN", "").strip()
+LLBOT_DATA = "/data/llbot"
 
 
 def load(path):
@@ -57,36 +62,49 @@ def seed_astrbot():
     save(path, cfg)
 
 
-def seed_napcat_file(path):
+def seed_llbot_file(path):
     cfg = load(path)
-    network = cfg.setdefault("network", {})
-    for key in ("httpServers", "httpClients", "websocketServers"):
-        network.setdefault(key, [])
-    clients = network.setdefault("websocketClients", [])
-    entry = next((c for c in clients if c.get("name") == "astrbot"), None)
+    webui = cfg.setdefault("webui", {})
+    webui.update(enable=True, host="127.0.0.1", port=3080)
+    ob11 = cfg.setdefault("ob11", {})
+    ob11["enable"] = True
+    connect = ob11.setdefault("connect", [])
+    entry = next((c for c in connect if c.get("type") == "ws-reverse"), None)
     if entry is None:
-        entry = {"name": "astrbot"}
-        clients.append(entry)
+        entry = {"type": "ws-reverse"}
+        connect.append(entry)
     entry.update(
         enable=True,
         url="ws://127.0.0.1:6199/ws",
-        messagePostFormat="array",
-        reportSelfMessage=False,
-        reconnectInterval=5000,
+        heartInterval=60000,
         token=TOKEN,
+        reportSelfMessage=False,
+        reportOfflineMessage=False,
+        messageFormat="array",
         debug=False,
-        heartInterval=30000,
     )
-    cfg.setdefault("musicSignUrl", "")
-    cfg.setdefault("enableLocalFile2Url", False)
-    cfg.setdefault("parseMultMsg", False)
     save(path, cfg)
+
+
+def seed_auth_token():
+    if not AUTH_TOKEN:
+        return
+    rel = "plugin-data/@luckylillia-dev+plugin-nt-protocol/auth_token.txt"
+    for path in (
+        os.path.join(LLBOT_DATA, "instances/default", rel),
+        os.path.join(LLBOT_DATA, rel),
+    ):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(AUTH_TOKEN)
 
 
 if __name__ == "__main__":
     seed_astrbot()
-    seed_napcat_file("/data/napcat/config/onebot11.json")
+    seed_llbot_file(os.path.join(LLBOT_DATA, "instances/default/settings.json"))
     if ACCOUNT:
-        seed_napcat_file(f"/data/napcat/config/onebot11_{ACCOUNT}.json")
-    print("[astrbot-body] 配置已就绪（AstrBot 平台 + NapCat 反向 WS）", flush=True)
+        seed_llbot_file(os.path.join(LLBOT_DATA, f"config_{ACCOUNT}.json"))
+    seed_auth_token()
+    print("[astrbot-body] 配置已就绪（AstrBot 平台 + LLBot 反向 WS）", flush=True)
     sys.exit(0)

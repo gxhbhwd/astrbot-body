@@ -1,27 +1,34 @@
-# AstrBot + NapCat 单容器合并镜像（给 Altare 免费应用用）
+# AstrBot + LLBot 单容器合并镜像（给 Altare 免费应用用）
 #
-# 为什么以 NapCat 镜像为底、而不是 AstrBot 镜像：
-# NapCat 镜像里已经配好了无头 QQ 客户端、虚拟显示和启动脚本，
-# 这些最难配；AstrBot 只是一个 Python 包，用 uv 装 Python 3.12 即可。
-# 反过来（AstrBot 镜像里装 QQ 客户端）要自己补一堆系统库，容易翻车。
+# 为什么以 LLBot 镜像为底：LLBot 是 QQ 小号登录器（纯协议直连，
+# 不需要 QQ 客户端），官方镜像 linyuchen/llbot 已配好 Node 运行时、
+# WebUI（3080）和启动脚本 /startup.sh；AstrBot 只是一个 Python 包，
+# 用 uv 装 Python 3.12 即可。NapCat 已删库下架，官方 QQ 机器人
+# 实测回不了文件/图片，故改走 LLBot 小号扫码路线。
 #
-# 注意：mlikiowa/napcat-docker 的可用性请在构建前确认
-# （有资料称该仓库曾从 Docker Hub 下架，也有资料仍在引用 latest）。
-# 若拉不到，把 NAPCAT_IMAGE 换成可用的 NapCat 镜像即可，
-# 前提是它同样提供 /app/entrypoint.sh、/app/napcat/config、/app/.config/QQ。
-
-ARG NAPCAT_IMAGE=mlikiowa/napcat-docker:latest
+# 版本固定 tag + digest，避免 latest 漂移；升级时改这两处并重新打包。
+ARG LLBOT_IMAGE=linyuchen/llbot:9.0.13@sha256:24e9a9e37773391769a78e4f67d195f39a07e2ea6890cf8825760622daba4f71
 ARG ASTRBOT_VERSION=4.30.3
 
 FROM ghcr.io/astral-sh/uv:latest AS uvbin
 
-FROM ${NAPCAT_IMAGE}
+FROM ${LLBOT_IMAGE}
 ARG ASTRBOT_VERSION
 
-# 保存 NapCat 原入口脚本，我们的 entrypoint 会调用它
-RUN test -f /app/entrypoint.sh \
-    && cp /app/entrypoint.sh /usr/local/bin/napcat-entrypoint.sh \
-    && chmod +x /usr/local/bin/napcat-entrypoint.sh
+# 保存 LLBot 原入口脚本，我们的 entrypoint 会调用它
+# （它负责把 PROTOCOL_MODE/AUTO_LOGIN_QQ 等旧变量翻译成
+#   NTQQ_MODE/NTQQ_ACCOUNT，并 exec node ./llbot.js）
+RUN test -f /startup.sh \
+    && cp /startup.sh /usr/local/bin/llbot-entrypoint.sh \
+    && chmod +x /usr/local/bin/llbot-entrypoint.sh \
+    && test -f /app/llbot/llbot.js
+
+# LLBot 底座是 Alpine(musl)。bash 给我们的 entrypoint 用；
+# ffmpeg 给语音转码；build-base 等是给 AstrBot 依赖里
+# 没有 musl 预编译包、需要现场编译的包用的，装完即删。
+RUN apk add --no-cache bash ca-certificates ffmpeg \
+    && apk add --no-cache --virtual .build-deps \
+        build-base linux-headers libffi-dev openssl-dev cargo rust
 
 # 装 Python 3.12 + AstrBot（AstrBot 4.30 起要求 Python >= 3.12）
 COPY --from=uvbin /uv /uvx /usr/local/bin/
@@ -32,6 +39,7 @@ RUN uv python install 3.12 \
     && uv pip install --python /opt/astrbot-venv/bin/python \
         "astrbot==${ASTRBOT_VERSION}" \
     && rm -rf /tmp/uv-cache \
+    && apk del .build-deps \
     && /opt/astrbot-venv/bin/astrbot --version
 
 COPY entrypoint.sh /usr/local/bin/astrbot-body-entrypoint.sh
@@ -39,13 +47,15 @@ COPY seed_config.py /usr/local/bin/seed_config.py
 RUN chmod +x /usr/local/bin/astrbot-body-entrypoint.sh
 
 ENV TZ=Asia/Shanghai \
-    NAPCAT_UID=0 \
-    NAPCAT_GID=0 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    LLBOT_CONTAINER=1 \
+    NTQQ_MODE=direct \
+    LLBOT_WEBUI_HOST=127.0.0.1 \
+    LLBOT_WEBUI_PORT=3080
 
 # 6185 = AstrBot 管理面板（Altare 唯一对外端口设这个）
 # 6199 = OneBot 反向 WS，只在容器内用，不对外
-# 6099 = NapCat 管理页，只在容器内用，不对外（扫码看日志二维码）
+# 3080 = LLBot 管理页，只在容器内用，不对外（扫码看日志二维码）
 EXPOSE 6185
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
