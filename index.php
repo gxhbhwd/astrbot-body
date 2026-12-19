@@ -31,6 +31,7 @@ foreach($codes as $k=>$c){ if($c['expire'] < $now){ unset($codes[$k]); $changed=
 if($changed) saveJson($codeFile,$codes);
 
 $msg=''; $newCode='';
+function notifyMirror(){ @file_get_contents('https://file-share.go.altare.global/sync.php',false,stream_context_create(array('http'=>array('timeout'=>2)))); }
 function doUpload($dir,&$meta,$expire){
   $f=$_FILES['file'];
   if($f['error']!==UPLOAD_ERR_OK) return '上传失败，错误码 '.$f['error'].'（可能文件太大）';
@@ -71,19 +72,19 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     $newCode=$code;
     $msg='临时编码已生成，12小时内有效，只能上传一个文件';
   } elseif(!empty($_SESSION['admin']) && isset($_FILES['file'])){
-    $msg=doUpload($dir,$meta,0); saveJson($metaFile,$meta);
+    $msg=doUpload($dir,$meta,0); saveJson($metaFile,$meta); notifyMirror();
   } elseif(!empty($_SESSION['temp']) && isset($_FILES['file'])){
     $k=$_SESSION['temp'];
     if(isset($codes[$k]) && empty($codes[$k]['used']) && $codes[$k]['expire']>=$now){
       $days=intval($codes[$k]['days']);
       $expire=$days>0 ? $now+$days*86400 : 0;
       $msg=doUpload($dir,$meta,$expire);
-      if(strpos($msg,'上传成功')===0){ $codes[$k]['used']=true; saveJson($codeFile,$codes); saveJson($metaFile,$meta); unset($_SESSION['temp']); $msg.='，编码已用完'; }
+      if(strpos($msg,'上传成功')===0){ $codes[$k]['used']=true; saveJson($codeFile,$codes); saveJson($metaFile,$meta); unset($_SESSION['temp']); $msg.='，编码已用完'; notifyMirror(); }
     } else { $msg='编码已失效'; unset($_SESSION['temp']); }
   } elseif(!empty($_SESSION['admin']) && isset($_POST['set_remark'])){ $name=basename($_POST['set_remark']); if(!isset($meta[$name])) $meta[$name]=array('time'=>filemtime($dir.'/'.$name),'expire'=>0); $meta[$name]['remark']=mb_substr(trim($_POST['remark']),0,200); saveJson($metaFile,$meta); $msg='备注已保存'; }
   elseif(!empty($_SESSION['admin']) && isset($_POST['delete'])){
     $name=basename($_POST['delete']);
-    if(is_file($dir.'/'.$name)){ unlink($dir.'/'.$name); unset($meta[$name]); saveJson($metaFile,$meta); $msg='已删除 '.$name; }
+    if(is_file($dir.'/'.$name)){ unlink($dir.'/'.$name); unset($meta[$name]); saveJson($metaFile,$meta); $msg='已删除 '.$name; notifyMirror(); }
   }
 }
 if(isset($_GET['api'])&&$_GET['api']==='list'){ $out=array(); foreach(scandir($dir) as $n){ if($n[0]!=='.'&&is_file($dir.'/'.$n)) $out[]=array('name'=>$n,'size'=>filesize($dir.'/'.$n)); } header('Content-Type: application/json'); echo json_encode($out); exit; }
@@ -91,10 +92,21 @@ if(isset($_GET['dl'])){
   $dn=basename($_GET['dl']); if(is_file($dir.'/'.$dn)){ if(!isset($meta[$dn])) $meta[$dn]=array('remark'=>'','time'=>filemtime($dir.'/'.$dn),'expire'=>0); $meta[$dn]['downloads']=(isset($meta[$dn]['downloads'])?$meta[$dn]['downloads']:0)+1; saveJson($metaFile,$meta); }
   $name=basename($_GET['dl']); $path=$dir.'/'.$name;
   if(is_file($path)){
+    $size=filesize($path); $start=0; $end=$size-1;
+    if(isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=(\d*)-(\d*)/',$_SERVER['HTTP_RANGE'],$m)){
+      if($m[1]!=='') $start=intval($m[1]);
+      if($m[2]!=='') $end=min(intval($m[2]),$size-1);
+      if($m[1]==='' && $m[2]!=='') $start=max(0,$size-intval($m[2]));
+      header('HTTP/1.1 206 Partial Content');
+      header('Content-Range: bytes '.$start.'-'.$end.'/'.$size);
+    }
+    header('Accept-Ranges: bytes');
     header('Content-Type: application/octet-stream');
-    header('Content-Length: '.filesize($path));
+    header('Content-Length: '.($end-$start+1));
     header('Content-Disposition: attachment; filename*=UTF-8\'\''.rawurlencode($name));
-    readfile($path); exit;
+    $fp=fopen($path,'rb'); fseek($fp,$start); $left=$end-$start+1;
+    while($left>0 && !feof($fp)){ $chunk=fread($fp,min(8192,$left)); echo $chunk; $left-=strlen($chunk); flush(); }
+    fclose($fp); exit;
   }
 }
 $files=array();
@@ -126,7 +138,7 @@ input,select{padding:9px;border:1px solid #ccc;border-radius:8px;font-size:15px;
 form p{margin:6px 0 10px}.full{width:100%;margin:6px 0}
 </style></head><body>
 <h1>gxhbhwd 文件分享</h1>
-<div class="card" style="background:#fff7e6">公告：如果你也想在本站分享自己的文件，请加 QQ 群 <b>1141025638</b>，进群找群主要临时编码。</div>
+<div class="card" style="background:#fff7e6">公告：如果你也想在本站分享自己的文件，请加 QQ 群 <a href="mqqapi://card/show_pslcard?src_type=internal&version=1&uin=1141025638&card_type=group&source=qrcode"><b>1141025638（点这里加群）</b></a>，进群找群主要临时编码。</div>
 <div class="card topbar">
 <input id="search" type="search" placeholder="搜索文件名" oninput="filterFiles()">
 <select onchange="location.href='?sort='+this.value">
@@ -147,7 +159,7 @@ form p{margin:6px 0 10px}.full{width:100%;margin:6px 0}
 ?>
 <div class="file" data-name="<?=h(mb_strtolower($n))?>">
 <div class="fname"><a href="?dl=<?=urlencode($n)?>"><?=h($n)?></a></div>
-<div class="fmeta"><button class="del" style="background:#666" onclick="copyLink(this)" data-url="?dl=<?=urlencode($n)?>">复制下载链接</button></div>
+<div class="fmeta"><button class="del" style="background:#666" onclick="copyLink(this)" data-url="?dl=<?=urlencode($n)?>">复制下载链接</button> <a href="https://file-share.go.altare.global/?dl=<?=urlencode($n)?>">镜像下载</a></div>
 <div class="fmeta"><?=fmt(filesize($dir.'/'.$n))?> · 下载 <?=isset($meta[$n]['downloads'])?$meta[$n]['downloads']:0?> 次 · 上传于 <?=date('Y-m-d H:i',$t)?><?php if($expire):?> · 保留到 <?=date('Y-m-d',$expire)?><?php endif;?></div>
 <?php if($remark!==''):?><div class="fmeta">备注：<?=h($remark)?></div><?php endif;?>
 <?php if(!empty($_SESSION['admin'])):?><form method="post" style="margin-top:6px"><input type="hidden" name="set_remark" value="<?=h($n)?>"><input type="text" name="remark" value="<?=h($remark)?>" placeholder="备注" maxlength="200"> <button class="del" style="background:#666">保存备注</button></form><form method="post" onsubmit="return confirm('删除这个文件？')">
