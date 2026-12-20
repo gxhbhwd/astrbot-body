@@ -1,5 +1,5 @@
 <?php
-session_start(); if($_SERVER['REQUEST_METHOD']=='GET'&&!isset($_GET['dl'])&&!isset($_GET['api'])){header('Cache-Control: public, max-age=60');}
+if(!isset($_GET['dl'])) session_start(); else { session_start(); session_write_close(); } if($_SERVER['REQUEST_METHOD']=='GET'&&!isset($_GET['dl'])&&!isset($_GET['api'])){header('Cache-Control: public, max-age=60');}
 date_default_timezone_set('Asia/Shanghai');
 $dir = __DIR__ . '/files';
 if (!is_dir($dir)) mkdir($dir, 0755, true);
@@ -104,12 +104,14 @@ if(isset($_GET['dl'])){
       header('HTTP/1.1 206 Partial Content');
       header('Content-Range: bytes '.$start.'-'.$end.'/'.$size);
     }
+    while(ob_get_level()) ob_end_clean();
     header('Accept-Ranges: bytes');
+    header('ETag: "'.md5($name.$size.filemtime($path)).'"');
     header('Content-Type: application/octet-stream');
     header('Content-Length: '.($end-$start+1));
     header('Content-Disposition: attachment; filename*=UTF-8\'\''.rawurlencode($name));
     $fp=fopen($path,'rb'); fseek($fp,$start); $left=$end-$start+1;
-    while($left>0 && !feof($fp)){ $chunk=fread($fp,min(8192,$left)); echo $chunk; $left-=strlen($chunk); flush(); }
+    while($left>0 && !feof($fp)){ $chunk=fread($fp,min(65536,$left)); echo $chunk; $left-=strlen($chunk); flush(); }
     fclose($fp); exit;
   }
 }
