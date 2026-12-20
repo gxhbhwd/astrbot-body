@@ -1,5 +1,5 @@
 <?php
-session_start();
+session_start(); if($_SERVER['REQUEST_METHOD']=='GET'&&!isset($_GET['dl'])&&!isset($_GET['api'])){header('Cache-Control: public, max-age=60');}
 date_default_timezone_set('Asia/Shanghai');
 $dir = __DIR__ . '/files';
 if (!is_dir($dir)) mkdir($dir, 0755, true);
@@ -10,12 +10,14 @@ $hash = null;
 if (file_exists($cfg)) { include $cfg; }
 $metaFile = __DIR__ . '/meta.json';
 $codeFile = __DIR__ . '/codes.json';
+$tagFile = __DIR__ . '/tags.json';
 function loadJson($f){ if(!file_exists($f)) return array(); $d=json_decode(file_get_contents($f),true); return is_array($d)?$d:array(); }
 function saveJson($f,$d){ file_put_contents($f, json_encode($d), LOCK_EX); }
 function h($s){ return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
 function fmt($b){ $u=array('B','KB','MB','GB'); $i=0; while($b>=1024 && $i<3){$b/=1024;$i++;} return round($b,1).' '.$u[$i]; }
 $meta = loadJson($metaFile);
 $codes = loadJson($codeFile);
+$tags = loadJson($tagFile); if(!$tags) $tags=array('工具','应用','其他');
 $now = time();
 // 清理过期文件和过期编码
 $changed=false;
@@ -25,12 +27,13 @@ foreach($meta as $name=>$m){
     unset($meta[$name]); $changed=true;
   }
 }
-if($changed) saveJson($metaFile,$meta);
+if($changed){ saveJson($metaFile,$meta); if(function_exists('notifyMirror')) notifyMirror(); }
 $changed=false;
 foreach($codes as $k=>$c){ if($c['expire'] < $now){ unset($codes[$k]); $changed=true; } }
 if($changed) saveJson($codeFile,$codes);
 
 $msg=''; $newCode='';
+if($_SERVER['REQUEST_METHOD']=='GET'&&!isset($_GET['dl'])&&!isset($_GET['api'])){ $ls=__DIR__.'/lastsync.txt'; if(!file_exists($ls)||time()-filemtime($ls)>600){ @file_put_contents($ls,time()); if(function_exists('notifyMirror')) notifyMirror(); } }
 function notifyMirror(){ @file_get_contents('https://file-share.go.altare.global/sync.php',false,stream_context_create(array('http'=>array('timeout'=>2)))); }
 function doUpload($dir,&$meta,$expire){
   $f=$_FILES['file'];
@@ -45,7 +48,7 @@ function doUpload($dir,&$meta,$expire){
     do{ $name=$base.' ('.$i.')'.($ext!==''?'.'.$ext:''); $i++; }while(file_exists($dir.'/'.$name));
   }
   if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$name)) return '上传失败';
-  $meta[$name]=array('remark'=>isset($_POST['remark'])?mb_substr(trim($_POST['remark']),0,200):'','time'=>time(),'expire'=>$expire);
+  $meta[$name]=array('remark'=>isset($_POST['remark'])?mb_substr(trim($_POST['remark']),0,200):'','tag'=>isset($_POST['tag'])?mb_substr(trim($_POST['tag']),0,30):'','time'=>time(),'expire'=>$expire);
   return '上传成功：'.$name;
 }
 if($_SERVER['REQUEST_METHOD']==='POST'){
@@ -81,12 +84,13 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
       $msg=doUpload($dir,$meta,$expire);
       if(strpos($msg,'上传成功')===0){ $codes[$k]['used']=true; saveJson($codeFile,$codes); saveJson($metaFile,$meta); unset($_SESSION['temp']); $msg.='，编码已用完'; notifyMirror(); }
     } else { $msg='编码已失效'; unset($_SESSION['temp']); }
-  } elseif(!empty($_SESSION['admin']) && isset($_POST['set_remark'])){ $name=basename($_POST['set_remark']); if(!isset($meta[$name])) $meta[$name]=array('time'=>filemtime($dir.'/'.$name),'expire'=>0); $meta[$name]['remark']=mb_substr(trim($_POST['remark']),0,200); saveJson($metaFile,$meta); $msg='备注已保存'; }
+  } elseif(!empty($_SESSION['admin']) && isset($_POST['add_tag'])){ $t=mb_substr(trim($_POST['new_tag']),0,30); if($t!==''&&!in_array($t,$tags,true)){$tags[]=$t; saveJson($tagFile,$tags); $msg='标签已添加：'.$t;} else $msg='标签已存在或为空'; } elseif(!empty($_SESSION['admin']) && isset($_POST['set_tag'])){ $name=basename($_POST['set_tag']); if(!isset($meta[$name])) $meta[$name]=array('time'=>filemtime($dir.'/'.$name),'expire'=>0); $meta[$name]['tag']=mb_substr(trim($_POST['tag']),0,30); saveJson($metaFile,$meta); $msg='标签已保存'; } elseif(!empty($_SESSION['admin']) && isset($_POST['set_remark'])){ $name=basename($_POST['set_remark']); if(!isset($meta[$name])) $meta[$name]=array('time'=>filemtime($dir.'/'.$name),'expire'=>0); $meta[$name]['remark']=mb_substr(trim($_POST['remark']),0,200); saveJson($metaFile,$meta); $msg='备注已保存'; }
   elseif(!empty($_SESSION['admin']) && isset($_POST['delete'])){
     $name=basename($_POST['delete']);
     if(is_file($dir.'/'.$name)){ unlink($dir.'/'.$name); unset($meta[$name]); saveJson($metaFile,$meta); $msg='已删除 '.$name; notifyMirror(); }
   }
 }
+if(isset($_GET['api'])&&$_GET['api']==='meta'){ header('Content-Type: application/json'); echo json_encode(array('meta'=>$meta,'tags'=>$tags)); exit; }
 if(isset($_GET['api'])&&$_GET['api']==='list'){ $out=array(); foreach(scandir($dir) as $n){ if($n[0]!=='.'&&is_file($dir.'/'.$n)) $out[]=array('name'=>$n,'size'=>filesize($dir.'/'.$n)); } header('Content-Type: application/json'); echo json_encode($out); exit; }
 if(isset($_GET['dl'])){
   $dn=basename($_GET['dl']); if(is_file($dir.'/'.$dn)){ if(!isset($meta[$dn])) $meta[$dn]=array('remark'=>'','time'=>filemtime($dir.'/'.$dn),'expire'=>0); $meta[$dn]['downloads']=(isset($meta[$dn]['downloads'])?$meta[$dn]['downloads']:0)+1; saveJson($metaFile,$meta); }
@@ -120,6 +124,8 @@ usort($files,function($a,$b) use($meta,$dir,$sort){
   if($sort==='time_asc') return $ta-$tb;
   return $tb-$ta;
 });
+// regroup by tag
+if(!isset($_GET['tag'])){ $grouped=array(); foreach(array_merge($tags,array('')) as $tg){ foreach($files as $fn){ if((isset($meta[$fn]['tag'])?$meta[$fn]['tag']:'')===$tg) $grouped[]=$fn; } } foreach($files as $fn){ if(!in_array($fn,$grouped,true)) $grouped[]=$fn; } $files=$grouped; }
 ?>
 <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -148,21 +154,23 @@ form p{margin:6px 0 10px}.full{width:100%;margin:6px 0}
 <option value="name_desc" <?php if($sort==='name_desc')echo 'selected';?>>名称：Z到A</option>
 </select>
 </div>
+<div class="card"><b>分类：</b> <a href="./">全部</a><?php foreach($tags as $tg):?> · <a href="?tag=<?=urlencode($tg)?>"><?=h($tg)?></a><?php endforeach;?></div>
 <?php if($msg):?><p class="msg"><?=h($msg)?></p><?php endif;?>
 <?php if($newCode):?><div class="card"><p>临时编码（只显示这一次）：</p><div class="code"><?=h($newCode)?></div></div><?php endif;?>
 <div class="card" id="filelist">
 <?php if(!$files):?><p>还没有文件</p><?php endif;?>
-<?php foreach($files as $n):
+<?php $curTag=null; foreach($files as $n): if(isset($_GET['tag']) && (isset($meta[$n]['tag'])?$meta[$n]['tag']:'')!==$_GET['tag']) continue;
   $t=isset($meta[$n]['time'])?$meta[$n]['time']:filemtime($dir.'/'.$n);
   $remark=isset($meta[$n]['remark'])?$meta[$n]['remark']:'';
   $expire=isset($meta[$n]['expire'])?$meta[$n]['expire']:0;
 ?>
+<?php $ft=isset($meta[$n]['tag'])?$meta[$n]['tag']:''; if($ft!==$curTag){$curTag=$ft; echo '<h3 style="margin:14px 0 4px">📁 '.h($ft===''?'未分类':$ft).'</h3>';}?>
 <div class="file" data-name="<?=h(mb_strtolower($n))?>">
 <div class="fname"><a href="?dl=<?=urlencode($n)?>"><?=h($n)?></a></div>
 <div class="fmeta"><button class="del" style="background:#666" onclick="copyLink(this)" data-url="?dl=<?=urlencode($n)?>">复制下载链接</button> <a href="https://file-share.go.altare.global/?dl=<?=urlencode($n)?>">镜像下载</a></div>
 <div class="fmeta"><?=fmt(filesize($dir.'/'.$n))?> · 下载 <?=isset($meta[$n]['downloads'])?$meta[$n]['downloads']:0?> 次 · 上传于 <?=date('Y-m-d H:i',$t)?><?php if($expire):?> · 保留到 <?=date('Y-m-d',$expire)?><?php endif;?></div>
-<?php if($remark!==''):?><div class="fmeta">备注：<?=h($remark)?></div><?php endif;?>
-<?php if(!empty($_SESSION['admin'])):?><form method="post" style="margin-top:6px"><input type="hidden" name="set_remark" value="<?=h($n)?>"><input type="text" name="remark" value="<?=h($remark)?>" placeholder="备注" maxlength="200"> <button class="del" style="background:#666">保存备注</button></form><form method="post" onsubmit="return confirm('删除这个文件？')">
+<?php if(!empty($meta[$n]['tag'])):?><div class="fmeta">标签：<?=h($meta[$n]['tag'])?></div><?php endif;?><?php if($remark!==''):?><div class="fmeta">备注：<?=h($remark)?></div><?php endif;?>
+<?php if(!empty($_SESSION['admin'])):?><form method="post" style="margin-top:6px"><input type="hidden" name="set_remark" value="<?=h($n)?>"><input type="text" name="remark" value="<?=h($remark)?>" placeholder="备注" maxlength="200"> <button class="del" style="background:#666">保存备注</button></form><form method="post"><input type="hidden" name="set_tag" value="<?=h($n)?>"><select name="tag"><option value="">无标签</option><?php foreach($tags as $tg):?><option value="<?=h($tg)?>" <?php if((isset($meta[$n]['tag'])?$meta[$n]['tag']:'')===$tg)echo 'selected';?>><?=h($tg)?></option><?php endforeach;?></select> <button class="del" style="background:#666">保存标签</button></form><form method="post" onsubmit="return confirm('删除这个文件？')">
 <input type="hidden" name="delete" value="<?=h($n)?>"><button class="del">删除</button></form><?php endif;?>
 </div>
 <?php endforeach;?>
@@ -173,15 +181,17 @@ form p{margin:6px 0 10px}.full{width:100%;margin:6px 0}
 <form method="post"><p>首次使用，设置上传密码：</p>
 <input class="full" type="password" name="password" required><button name="setup" value="1">设置密码</button></form>
 <?php elseif(!empty($_SESSION['admin'])):?>
-<form method="post" enctype="multipart/form-data"><p>上传文件：</p>
+<form method="post" enctype="multipart/form-data" class="uploadForm"><p>上传文件：</p>
 <input class="full" type="file" name="file" accept="*/*" required>
 <input class="full" type="text" name="remark" placeholder="备注（选填）" maxlength="200">
+<select class="full" name="tag"><option value="">不打标签</option><?php foreach($tags as $tg):?><option value="<?=h($tg)?>"><?=h($tg)?></option><?php endforeach;?></select>
 <button>上传</button></form>
-<form method="post" style="margin-top:10px"><button name="logout" value="1">退出登录</button></form>
+<form method="post" style="margin-top:10px"><input type="text" name="new_tag" placeholder="新标签名" maxlength="30"> <button name="add_tag" value="1">添加标签</button></form><form method="post" style="margin-top:10px"><button name="logout" value="1">退出登录</button></form>
 <?php elseif(!empty($_SESSION['temp'])):?>
-<form method="post" enctype="multipart/form-data"><p>临时编码上传（只能传一个文件）：</p>
+<form method="post" enctype="multipart/form-data" class="uploadForm"><p>临时编码上传（只能传一个文件）：</p>
 <input class="full" type="file" name="file" accept="*/*" required>
 <input class="full" type="text" name="remark" placeholder="备注（选填）" maxlength="200">
+<select class="full" name="tag"><option value="">不打标签</option><?php foreach($tags as $tg):?><option value="<?=h($tg)?>"><?=h($tg)?></option><?php endforeach;?></select>
 <button>上传</button></form>
 <form method="post" style="margin-top:10px"><button name="logout" value="1">退出</button></form>
 <?php else:?>
@@ -195,7 +205,7 @@ form p{margin:6px 0 10px}.full{width:100%;margin:6px 0}
 <p>本站所有文件免费下载，不收费、不设门槛。</p>
 <p>如果帮到了你，愿意的话可以自愿赞赏一下，不赞赏也完全没关系，照样下载。</p>
 <p>赞赏只是心意，不是购买，也不会影响任何文件的使用。</p>
-<img src="reward.png" alt="赞赏码" style="max-width:260px;width:80%">
+<img loading="lazy" src="reward.png" alt="赞赏码" style="max-width:260px;width:80%">
 </div>
 <?php if(!empty($_SESSION['admin'])):?>
 <div class="card">
@@ -220,5 +230,17 @@ function filterFiles(){
   document.getElementById('noresult').style.display=(shown===0&&items.length>0)?'':'none';
 }
 function copyLink(b){var u=location.origin+location.pathname+b.getAttribute("data-url");if(navigator.clipboard){navigator.clipboard.writeText(u).then(function(){b.textContent="已复制";});}else{prompt("复制这个链接",u);}}
+document.querySelectorAll('.uploadForm').forEach(function(f){
+ f.addEventListener('submit',function(e){ e.preventDefault();
+  var bar=document.createElement('div'); bar.innerHTML='<div style="background:#e5e7eb;border-radius:8px;height:18px;overflow:hidden;margin:10px 0"><div id="upbar" style="background:#1769e0;height:100%;width:0%"></div></div><p id="uptext">准备上传…</p>';
+  f.appendChild(bar);
+  var xhr=new XMLHttpRequest(); var start=Date.now();
+  xhr.upload.onprogress=function(ev){ if(ev.lengthComputable){ var pct=Math.round(ev.loaded/ev.total*100); var speed=ev.loaded/((Date.now()-start)/1000)/1048576; var left=speed>0?Math.round((ev.total-ev.loaded)/1048576/speed):0;
+   document.getElementById('upbar').style.width=pct+'%';
+   document.getElementById('uptext').textContent='上传中 '+pct+'%，已传 '+(ev.loaded/1048576).toFixed(1)+'MB / '+(ev.total/1048576).toFixed(1)+'MB，速度 '+speed.toFixed(2)+'MB/秒，预计剩余 '+left+' 秒'; }};
+  xhr.onload=function(){ document.open(); document.write(xhr.responseText); document.close(); };
+  xhr.onerror=function(){ document.getElementById('uptext').textContent='上传失败，网络问题'; };
+  xhr.open('POST','./'); xhr.send(new FormData(f)); });
+});
 </script>
 </body></html>
